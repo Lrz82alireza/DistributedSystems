@@ -1,0 +1,12 @@
+{
+  "id": "A2",
+  "port": 9002,
+  "peers": [
+    "localhost:9001",
+    "localhost:9003",
+    "localhost:9013"
+  ],
+  "consistency": "strong",
+  "quorumSize": 7,
+  "delayMS": 2000
+}

@@ -1,0 +1,11 @@
+{
+  "id": "AB",
+  "port": 9011,
+  "peers": [
+    "localhost:9010",
+    "localhost:9012"
+  ],
+  "consistency": "strong",
+  "quorumSize": 7,
+  "delayMS": 2000
+}

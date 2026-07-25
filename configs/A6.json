@@ -1,0 +1,12 @@
+{
+  "id": "A6",
+  "port": 9006,
+  "peers": [
+    "localhost:9001",
+    "localhost:9005",
+    "localhost:9007"
+  ],
+  "consistency": "strong",
+  "quorumSize": 7,
+  "delayMS": 2000
+}

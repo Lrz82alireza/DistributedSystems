@@ -1,0 +1,6 @@
+2026/06/23 03:52:33.146712 A6: Replicate Strong success=0
+2026/06/23 03:52:33.147712 A6: Replicate Strong success=0
+2026/06/23 03:52:35.161818 A6: REPLICATE latency for key james: 0 µs
+2026/06/23 03:52:35.161818 A6: REPLICATE latency for key james: 0 µs
+2026/06/23 03:52:38.132241 Post "http://localhost:9007/replicate": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+2026/06/23 03:52:38.132749 A6: REPLICATE latency for key james: 7001528 µs

@@ -1,0 +1,9 @@
+2026/06/23 03:52:27.105872 A4: PUT started for key james
+2026/06/23 03:52:31.131220 A4: REPLICATE latency for key james: 0 µs
+2026/06/23 03:52:31.132221 A4: REPLICATE latency for key james: 0 µs
+2026/06/23 03:52:34.107311 Post "http://localhost:9005/replicate": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+2026/06/23 03:52:34.107817 Post "http://localhost:9003/replicate": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+2026/06/23 03:52:34.108322 A4: currentQuorum=1
+2026/06/23 03:52:34.108816 The key is not found
+2026/06/23 03:52:34.109378 main.Value{Key:"", Value:"", Version:0, UpdatedBy:"", OriginTS:0, LocalTimestamp:0, VectorClock:map[string]int(nil)}
+2026/06/23 03:52:34.109815 A4: PUT latency for key james (FAILED): 7003943 µs

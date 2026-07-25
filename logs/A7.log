@@ -1,0 +1,4 @@
+2026/06/23 03:52:35.162818 A7: Replicate Strong success=0
+2026/06/23 03:52:37.178252 A7: REPLICATE latency for key james: 0 µs
+2026/06/23 03:52:39.196204 A7: Replicate Strong success=2
+2026/06/23 03:52:39.196704 A7: REPLICATE latency for key james: 6050992 µs

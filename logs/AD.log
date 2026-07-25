@@ -1,0 +1,4 @@
+2026/06/23 03:52:35.163318 AD: Replicate Strong success=0
+2026/06/23 03:52:37.178252 AD: REPLICATE latency for key james: 0 µs
+2026/06/23 03:52:39.196204 AD: Replicate Strong success=2
+2026/06/23 03:52:39.196704 AD: REPLICATE latency for key james: 6050992 µs
