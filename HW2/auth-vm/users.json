@@ -1,0 +1,14 @@
+[
+  {
+    "username": "alice",
+    "password": "2bd806c97f0e00af1a1fc3328fa763a9269723c8db8fac4f93af71db186d6e90"
+  },
+  {
+    "username": "bob",
+    "password": "ab1bb73ba85e2b861decc1f76f7cd0404675fb6c48325ec880b9ab10f27bbca8"
+  },
+  {
+    "username": "admin",
+    "password": "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9"
+  }
+]

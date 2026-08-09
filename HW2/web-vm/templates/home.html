@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Home</title>
+</head>
+<body>
+    <h2>Welcome to the Distributed System!</h2>
+    <p>Authentication was successful.</p>
+    <hr>
+    <h3>Available Files in VM3:</h3>
+    {{if .FileSuccess}}
+        <ul>
+        {{range .MetadataList}}
+            <li>
+                <strong>{{.Name}}</strong> (Type: {{.Extension}}) - 
+                <a href="/view?file={{.Name}}" target="_blank">View File</a>
+            </li>
+        {{end}}
+        </ul>
+    {{else}}
+        <p style="color:red;">Error fetching metadata: {{.FileMessage}}</p>
+    {{end}}
+    <br>
+    <a href="/">Logout</a>
+</body>
+</html>

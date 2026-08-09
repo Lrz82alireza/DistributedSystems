@@ -1,0 +1,1034 @@
+// client/main.go
+
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+)
+
+var replicaMap = map[string]int{
+	"A1": 9001, "A2": 9002, "A3": 9003, "A4": 9004, "A5": 9005, "A6": 9006, "A7": 9007, "A8": 9008, "A9": 9009,
+	"AA": 9010, "AB": 9011, "AC": 9012, "AD": 9013,
+}
+
+type Value struct {
+	Key            string         `json:"key"`
+	Value          string         `json:"value"`
+	Version        int            `json:"version"`
+	UpdatedBy      string         `json:"updatedBy"`
+	OriginTS       int64          `json:"originTS"`
+	LocalTimestamp int64          `json:"localTimestamp"`
+	VectorClock    map[string]int `json:"vectorClock"`
+}
+
+func main() {
+	replica := flag.String("replica", "A1", "replica to connect to (e.g., A1, A2, AA, etc.)")
+	flag.Parse()
+
+	port, ok := replicaMap[strings.ToUpper(*replica)]
+	if !ok {
+		fmt.Println("invalid replica name. valid names:", validReplicas())
+		os.Exit(1)
+	}
+
+	baseURL := fmt.Sprintf("http://localhost:%d", port)
+	currentReplica := *replica
+
+	fmt.Printf("Connected to replica %s at %s\n", currentReplica, baseURL)
+	fmt.Println("Commands: get <key>, put <key> <value>, connect <replica>, exit")
+	fmt.Print("> ")
+
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		line := scanner.Text()
+		parts := strings.Fields(line)
+
+		if len(parts) == 0 {
+			fmt.Print("> ")
+			continue
+		}
+
+		switch parts[0] {
+		case "get":
+			if len(parts) < 2 {
+				fmt.Println("usage: get <key>")
+			} else {
+				get(baseURL, parts[1])
+			}
+
+		case "put":
+			if len(parts) < 3 {
+				fmt.Println("usage: put <key> <value>")
+			} else {
+				put(baseURL, parts[1], strings.Join(parts[2:], " "))
+			}
+
+		case "connect":
+			if len(parts) < 2 {
+				fmt.Println("usage: connect <replica>")
+			} else {
+				newReplica := strings.ToUpper(parts[1])
+				newPort, ok := replicaMap[newReplica]
+				if !ok {
+					fmt.Println("invalid replica name. valid names:", validReplicas())
+				} else {
+					baseURL = fmt.Sprintf("http://localhost:%d", newPort)
+					currentReplica = newReplica
+					fmt.Printf("Connected to replica %s\n", currentReplica)
+				}
+			}
+
+		case "exit":
+			os.Exit(0)
+
+		default:
+			fmt.Println("unknown command:", parts[0])
+		}
+
+		fmt.Print("> ")
+	}
+}
+
+func validReplicas() string {
+	replicas := make([]string, 0, len(replicaMap))
+	for r := range replicaMap {
+		replicas = append(replicas, r)
+	}
+	return strings.Join(replicas, ", ")
+}
+
+func get(baseURL, key string) {
+	resp, err := http.Get(fmt.Sprintf("%s/kv/%s", baseURL, key))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		fmt.Println("error reading response:", err)
+		return
+	}
+
+	if resp.StatusCode == http.StatusNotFound {
+		fmt.Println("key not found")
+		return
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		fmt.Printf("error: status %d\n", resp.StatusCode)
+		return
+	}
+
+	var value Value
+	err = json.Unmarshal(body, &value)
+	if err != nil {
+		fmt.Println("error parsing response:", err)
+		return
+	}
+
+	fmt.Printf("key: %s\n", value.Key)
+	fmt.Printf("value: %s\n", value.Value)
+	fmt.Printf("version: %d\n", value.Version)
+	fmt.Printf("updatedBy: %s\n", value.UpdatedBy)
+	fmt.Printf("originTS: %d\n", value.OriginTS)
+	fmt.Printf("vectorClock: %v\n", value.VectorClock)
+}
+
+func put(baseURL, key, value string) {
+	payload := map[string]string{
+		"key":   key,
+		"value": value,
+	}
+
+	jsonData, err := json.Marshal(payload)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+
+	req, err := http.NewRequest("PUT", fmt.Sprintf("%s/kv", baseURL), strings.NewReader(string(jsonData)))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		fmt.Println("error reading response:", err)
+		return
+	}
+
+	if resp.StatusCode == http.StatusInternalServerError {
+		fmt.Println("quorum not reached - write failed")
+		return
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		fmt.Printf("error: status %d\n", resp.StatusCode)
+		return
+	}
+
+	var result Value
+	err = json.Unmarshal(body, &result)
+	if err != nil {
+		fmt.Println("error parsing response:", err)
+		return
+	}
+
+	fmt.Printf("written: %s = %s (version %d)\n", result.Key, result.Value, result.Version)
+}
+
+
+
+
+
+
+
+// launcher.go
+
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+)
+
+var replicas = []string{
+	"A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "AA", "AB", "AC", "AD",
+}
+
+type Config struct {
+	ID          string   `json:"id"`
+	Port        int      `json:"port"`
+	Peers       []string `json:"peers"`
+	Consistency string   `json:"consistency"`
+	QuorumSize  int      `json:"quorumSize"`
+	DelayMS     int      `json:"delayMS"`
+}
+
+type Process struct {
+	cmd  *exec.Cmd
+	port int
+	id   string
+}
+
+var processes = map[string]*Process{}
+var mu sync.Mutex
+
+func main() {
+	scanner := bufio.NewScanner(os.Stdin)
+
+	fmt.Print("commands: run <id>, kill <id>, dump, exit\n > ")
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		parts := strings.Split(line, " ")
+
+		switch parts[0] {
+
+		case "run":
+			if strings.ToLower(parts[1]) == "all" {
+				for _, id := range replicas {
+					startReplica(id)
+				}
+			} else {
+				startReplica(parts[1])
+			}
+		case "kill":
+			if strings.ToLower(parts[1]) == "all" {
+				for _, id := range replicas {
+					killReplica(id)
+				}
+			} else {
+				killReplica(parts[1])
+			}
+
+		case "dump":
+			dumpAll()
+
+		case "exit":
+			dumpAll()
+			os.Exit(0)
+		}
+		fmt.Print(" > ")
+	}
+}
+
+func startReplica(id string) {
+	cfg := fmt.Sprintf("configs/%s.json", id)
+
+	cmd := exec.Command("go", "run", "./replica", cfg)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	err := cmd.Start()
+	if err != nil {
+		fmt.Println("failed:", err)
+		return
+	}
+
+	port := extractPort(cfg)
+
+	mu.Lock()
+	processes[id] = &Process{cmd: cmd, port: port, id: id}
+	mu.Unlock()
+
+	fmt.Println("started", id)
+}
+
+func killReplica(id string) {
+	mu.Lock()
+	p, ok := processes[id]
+	if !ok {
+		mu.Unlock()
+		fmt.Println("not running")
+		return
+	}
+	mu.Unlock()
+
+	if p.port > 0 {
+		http.Get(fmt.Sprintf("http://localhost:%d/shutdown", p.port))
+		time.Sleep(500 * time.Millisecond) // Give it time to shutdown
+	}
+
+	if p.cmd.Process != nil && p.cmd.ProcessState == nil {
+		p.cmd.Process.Kill()
+		p.cmd.Wait()
+	}
+
+	mu.Lock()
+	delete(processes, id)
+	mu.Unlock()
+
+	fmt.Println("killed", id)
+}
+
+func dumpAll() {
+	os.MkdirAll("configs/data", 0755)
+
+	mu.Lock()
+	ids := make([]string, 0, len(processes))
+	for id := range processes {
+		ids = append(ids, id)
+	}
+	mu.Unlock()
+
+	for _, id := range ids {
+		mu.Lock()
+		p, ok := processes[id]
+		mu.Unlock()
+		if !ok {
+			continue
+		}
+
+		resp, err := http.Get(fmt.Sprintf("http://localhost:%d/dump", p.port))
+		if err != nil {
+			fmt.Println("dump failed:", id)
+			continue
+		}
+
+		var data map[string]any
+		json.NewDecoder(resp.Body).Decode(&data)
+		resp.Body.Close()
+
+		file, _ := os.Create(fmt.Sprintf("configs/data/%s.json", id))
+		json.NewEncoder(file).Encode(data)
+		file.Close()
+	}
+
+	// Kill all processes and release ports
+	mu.Lock()
+	for id := range processes {
+		mu.Unlock()
+		killReplica(id)
+		mu.Lock()
+	}
+	mu.Unlock()
+}
+
+func extractPort(configPath string) int {
+	file, err := os.Open(configPath)
+	if err != nil {
+		fmt.Println("error opening config:", err)
+		return 0
+	}
+	defer file.Close()
+
+	var cfg Config
+	err = json.NewDecoder(file).Decode(&cfg)
+	if err != nil {
+		fmt.Println("error decoding config:", err)
+		return 0
+	}
+
+	return cfg.Port
+}
+
+
+
+
+// replica/config.go
+package main
+
+import (
+	"encoding/json"
+	"os"
+)
+
+type Config struct {
+	ID          string   `json:"id"`
+	Port        int      `json:"port"`
+	Peers       []string `json:"peers"`
+	Consistency string   `json:"consistency"`
+	QuorumSize  int      `json:"quorumSize"`
+	DelayMS     int      `json:"delayMS"`
+}
+
+func LoadConfig(path string) (*Config, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	var cfg Config
+	err = json.NewDecoder(file).Decode(&cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+
+// replica/main.go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Println(
+			"usage: go run ./replica configs/A1.json",
+		)
+		return
+	}
+
+	cfg, err := LoadConfig(os.Args[1])
+	if err != nil {
+		fmt.Println("error loading config:", err)
+		return
+	}
+
+	replica := NewReplica(cfg)
+	err = replica.Start()
+
+	if err != nil {
+		fmt.Println("server stopped:", err)
+	}
+}
+
+
+
+// replica/replica.go
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+)
+
+var EVENTUAL = "eventual"
+var STRONG = "strong"
+
+type Replica struct {
+	Config *Config
+	Store  *Store
+	server *http.Server
+}
+
+func NewReplica(cfg *Config) *Replica {
+	return &Replica{
+		Config: cfg,
+		Store:  NewStore(),
+	}
+}
+
+func (r *Replica) Start() error {
+
+	file, err := os.Create("logs/" + r.Config.ID + ".log")
+	if err != nil {
+		panic(err)
+	}
+
+	log.SetOutput(file)
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/kv", r.HandlePut)
+	mux.HandleFunc("/kv/", r.HandleGet)
+	mux.HandleFunc("/replicate", r.HandleReplicate)
+	mux.HandleFunc("/dump", r.HandleDump)
+	mux.HandleFunc("/shutdown", r.HandleShutdown)
+	mux.HandleFunc("/rollback/", r.handleRollback)
+
+	addr := fmt.Sprintf(":%d", r.Config.Port)
+
+	fmt.Printf(
+		"Replica %s listening on %s\n",
+		r.Config.ID,
+		addr,
+	)
+	r.server = &http.Server{
+		Addr:    addr,
+		Handler: mux,
+	}
+	return r.server.ListenAndServe()
+}
+
+func (r *Replica) HandlePut(w http.ResponseWriter, req *http.Request) {
+	start := time.Now()
+	if req.Method != http.MethodPut {
+		http.Error(w, "Only PUT allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var body struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+
+	err := json.NewDecoder(req.Body).Decode(&body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	result := r.Store.Put(body.Key, body.Value, r.Config.ID)
+	log.Printf(r.Config.ID+": PUT started for key %s\n", body.Key)
+	currentQuorum := 1
+	if r.Config.Consistency == EVENTUAL {
+
+		go r.replicateToPeers(result)
+
+		w.Header().Set("Content-Type", "application/json")
+
+		json.NewEncoder(w).Encode(result)
+		log.Printf(r.Config.ID+": PUT latency for key %s (SUCCEED): %d µs\n", body.Key, time.Since(start).Microseconds())
+
+	} else {
+		currentQuorum += r.replicateStrong(result)
+
+		log.Printf("%s: currentQuorum=%d", r.Config.ID, currentQuorum)
+
+		if currentQuorum >= r.Config.QuorumSize {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(result)
+			log.Printf(r.Config.ID+": PUT latency for key %s (SUCCEED): %d µs\n", body.Key, time.Since(start).Microseconds())
+
+		} else {
+			r.Store.Rollback(result.Key)
+			old, _ := r.Store.Get(result.Key)
+			log.Printf("%#v", old)
+
+			r.replicateRollback(old)
+			http.Error(w, "Failed to Achieve Quorum", http.StatusInternalServerError)
+			log.Printf(r.Config.ID+": PUT latency for key %s (FAILED): %d µs\n", body.Key, time.Since(start).Microseconds())
+
+		}
+	}
+}
+
+func (r *Replica) HandleGet(w http.ResponseWriter, req *http.Request) {
+	start := time.Now()
+	key := req.URL.Path[len("/kv/"):]
+
+	val, ok := r.Store.Get(key)
+
+	if !ok {
+		http.Error(w, "Key not found", http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(val)
+	log.Printf(r.Config.ID+": GET latency for key %s: %d µs\n", key, time.Since(start).Microseconds())
+}
+
+func (r *Replica) HandleReplicate(w http.ResponseWriter, req *http.Request) {
+	start := time.Now()
+	if req.Method != http.MethodPost {
+		http.Error(w, "Only POST allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var v Value
+	err := json.NewDecoder(req.Body).Decode(&v)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	applied := r.Store.ApplyReplication(v)
+	log.Printf(r.Config.ID+": REPLICATE done for key %s\n", v.Key)
+
+	rep_success := 0
+	if applied {
+		if r.Config.Consistency == STRONG {
+			rep_success = r.replicateStrong(v)
+		} else {
+			r.replicateToPeers(v)
+		}
+		w.WriteHeader(http.StatusOK)
+		rep_success++
+	} else {
+		w.WriteHeader(http.StatusNotModified)
+	}
+	json.NewEncoder(w).Encode(struct {
+		NumOfSuccess int
+		Status       int
+	}{
+		NumOfSuccess: rep_success,
+		Status:       http.StatusOK,
+	})
+	log.Printf(r.Config.ID+": REPLICATE latency for key %s: %d µs\n", v.Key, time.Since(start).Microseconds())
+}
+
+func (r *Replica) handleRollback(w http.ResponseWriter, req *http.Request) {
+	start := time.Now()
+	if req.Method != http.MethodPost {
+		http.Error(w, "Only POST allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	key := req.URL.Path[len("/rollback/"):]
+
+	var v Value
+	err := json.NewDecoder(req.Body).Decode(&v)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	val, _ := r.Store.Get(key)
+	if val.equals(v) {
+		w.WriteHeader(http.StatusNotModified)
+	} else {
+		r.Store.Rollback(val.Key)
+		r.replicateRollback(v)
+		w.WriteHeader(http.StatusOK)
+	}
+	log.Printf(r.Config.ID+": ROLLBACK latency for key %s: %d µs\n", v.Key, time.Since(start).Microseconds())
+
+}
+
+func (r *Replica) HandleDump(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet {
+		http.Error(w, "Only GET allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	r.Store.mu.RLock()
+	defer r.Store.mu.RUnlock()
+
+	json.NewEncoder(w).Encode(r.Store.data)
+}
+
+func (r *Replica) replicateToPeers(v Value) {
+	for _, peer := range r.Config.Peers {
+		go func(p string) {
+			r.simulateDelay()
+			jsonData, _ := json.Marshal(v)
+			http.Post("http://"+p+"/replicate", "application/json", bytes.NewBuffer(jsonData))
+		}(peer)
+	}
+}
+
+func (r *Replica) replicateStrong(v Value) int {
+
+	client := &http.Client{
+		Timeout: 5000 * time.Millisecond,
+	}
+
+	jsonData, _ := json.Marshal(v)
+	success := 0
+	var success_mu sync.Mutex
+	var wg sync.WaitGroup
+	wg.Add(len(r.Config.Peers))
+	for _, peer := range r.Config.Peers {
+		go func(p string) {
+			r.simulateDelay()
+			resp, err := client.Post("http://"+p+"/replicate", "application/json", bytes.NewBuffer(jsonData))
+			if err != nil {
+				log.Println(err)
+				wg.Done()
+				return
+			}
+			defer resp.Body.Close()
+			result := struct {
+				NumOfSuccess int
+				Status       int
+			}{}
+			json.NewDecoder(resp.Body).Decode(&result)
+			success_mu.Lock()
+			success += result.NumOfSuccess
+			log.Printf("%s: Replicate Strong success=%d", r.Config.ID, success)
+
+			success_mu.Unlock()
+			wg.Done()
+		}(peer)
+	}
+	wg.Wait()
+	return success
+}
+
+func (r *Replica) replicateRollback(v Value) {
+	for _, peer := range r.Config.Peers {
+		go func(p string) {
+			r.simulateDelay()
+			jsonData, _ := json.Marshal(v)
+			http.Post("http://"+p+"/rollback/"+v.Key, "application/json", bytes.NewBuffer(jsonData))
+		}(peer)
+	}
+}
+
+func (r *Replica) simulateDelay() {
+	time.Sleep(time.Duration(r.Config.DelayMS) * time.Millisecond)
+}
+
+func (r *Replica) HandleShutdown(w http.ResponseWriter, req *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("shutting down"))
+
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		if r.server != nil {
+			r.server.Shutdown(context.Background())
+		}
+	}()
+}
+
+
+
+// replica/store.go
+
+package main
+
+import (
+	"log"
+	"sync"
+	"time"
+)
+
+type Value struct {
+	Key            string         `json:"key"`
+	Value          string         `json:"value"`
+	Version        int            `json:"version"`
+	UpdatedBy      string         `json:"updatedBy"`
+	OriginTS       int64          `json:"originTS"`
+	LocalTimestamp int64          `json:"localTimestamp"`
+	VectorClock    map[string]int `json:"vectorClock"`
+}
+
+func (v Value) equals(r Value) bool {
+	return v.Key == r.Key &&
+		v.Value == r.Value &&
+		v.Version == r.Version &&
+		v.OriginTS == r.OriginTS
+}
+
+type Store struct {
+	mu        sync.RWMutex
+	data      map[string]Value
+	snapshots map[string]Snapshot
+}
+
+type Snapshot struct {
+	oldValue Value
+	existed  bool
+}
+
+func NewStore() *Store {
+	return &Store{
+		data:      make(map[string]Value),
+		snapshots: make(map[string]Snapshot),
+	}
+}
+func (s *Store) Get(key string) (Value, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	val, ok := s.data[key]
+	if !ok {
+		log.Println("The key is not found")
+	}
+	return val, ok
+}
+
+func (s *Store) Put(key string, value string, updatedBy string) Value {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	old, exists := s.data[key]
+	newVersion := 1
+	if exists {
+		newVersion = old.Version + 1
+	}
+	vc := make(map[string]int)
+
+	if exists {
+		for k, v := range old.VectorClock {
+			vc[k] = v
+		}
+	}
+
+	vc[updatedBy]++
+
+	now := time.Now().UnixMicro()
+	v := Value{
+		Key:            key,
+		Value:          value,
+		Version:        newVersion,
+		UpdatedBy:      updatedBy,
+		OriginTS:       now,
+		LocalTimestamp: now,
+		VectorClock:    vc,
+	}
+
+	s.data[key] = v
+	s.snapshots[key] = Snapshot{
+		oldValue: old,
+		existed:  exists,
+	}
+	return v
+}
+
+func (s *Store) Rollback(key string) Value {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	snapshot, exists := s.snapshots[key]
+	if !exists || !snapshot.existed {
+		delete(s.data, key)
+		return Value{}
+	} else {
+		s.data[key] = snapshot.oldValue
+	}
+	return s.data[key]
+
+}
+
+func (s *Store) ApplyReplication(in Value) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	current, exists := s.data[in.Key]
+
+	if !exists || isNewer(in, current) {
+		in.LocalTimestamp = time.Now().UnixMicro()
+		s.data[in.Key] = in
+		return true
+	}
+	return false
+}
+
+func isNewer(in, cur Value) bool {
+	inDominates := vectorClockDominates(in.VectorClock, cur.VectorClock)
+	curDominates := vectorClockDominates(cur.VectorClock, in.VectorClock)
+
+	if inDominates && !curDominates {
+		return true
+	}
+
+	if curDominates && !inDominates {
+		return false
+	}
+
+	if in.OriginTS != cur.OriginTS {
+		return in.OriginTS > cur.OriginTS
+	}
+
+	return in.UpdatedBy > cur.UpdatedBy
+}
+
+func vectorClockDominates(vc1, vc2 map[string]int) bool {
+	if len(vc1) == 0 && len(vc2) == 0 {
+		return false
+	}
+
+	hasStrictGreater := false
+
+	allReplicas := make(map[string]bool)
+	for id := range vc1 {
+		allReplicas[id] = true
+	}
+	for id := range vc2 {
+		allReplicas[id] = true
+	}
+
+	for id := range allReplicas {
+		v1 := vc1[id]
+		v2 := vc2[id]
+
+		if v1 < v2 {
+			return false
+		}
+
+		if v1 > v2 {
+			hasStrictGreater = true
+		}
+	}
+
+	return hasStrictGreater
+}
+
+// topology/generator.go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"strconv"
+	"strings"
+)
+
+type Config struct {
+	ID          string   `json:"id"`
+	Port        int      `json:"port"`
+	Peers       []string `json:"peers"`
+	Consistency string   `json:"consistency"`
+	QuorumSize  int      `json:"quorumSize"`
+	DelayMS     int      `json:"delayMS"`
+}
+
+var replicaNames = []string{
+	"A1",
+	"A2",
+	"A3",
+	"A4",
+	"A5",
+	"A6",
+	"A7",
+	"A8",
+	"A9",
+	"AA",
+	"AB",
+	"AC",
+	"AD",
+}
+
+var adjMatrix = [][]int{
+	//    1, 2, 3, 4, 5, 6, 7, 8, 9, A, B, C, D
+	[]int{0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, // 1
+	[]int{1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, // 2
+	[]int{0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0}, // 3
+	[]int{0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0}, // 4
+	[]int{0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0}, // 5
+	[]int{1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0}, // 6
+	[]int{0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0}, // 7
+	[]int{0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0}, // 8
+	[]int{0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0}, // 9
+	[]int{1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0}, // A
+	[]int{0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0}, // B
+	[]int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1}, // C
+	[]int{0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0}, // D
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Println("Usage: go run ./topology <consistency(eventual|strong)> (Optional)<quorumSize> (Optional)<Delay>")
+		return
+	}
+	if strings.ToLower(os.Args[1]) != "strong" && strings.ToLower(os.Args[1]) != "eventual" {
+		fmt.Println("Unknown Consistency Option!")
+		return
+	}
+	quorumSize := len(adjMatrix)
+	var err error
+
+	if len(os.Args) >= 3 {
+		quorumSize, err = strconv.Atoi(os.Args[2])
+		if err != nil {
+			fmt.Println("Invalid Quorum Size!")
+			return
+		}
+	}
+
+	delayMS := 10
+
+	if len(os.Args) >= 4 {
+		delayMS, err = strconv.Atoi(os.Args[3])
+		if err != nil {
+			fmt.Println("Invalid Delay Value! Going with default 10ms")
+			delayMS = 10
+		}
+	}
+
+	err = os.MkdirAll("configs", 0755)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	for i, adj := range adjMatrix {
+		replicaId := replicaNames[i]
+		port := 9000 + i + 1
+		peers := make([]string, 0, 3)
+		for j, peer := range adj {
+			if peer == 1 {
+				peers = append(peers, fmt.Sprintf("localhost:%d", 9000+j+1))
+			}
+		}
+		cfg := Config{
+			ID:          replicaId,
+			Port:        port,
+			Peers:       peers,
+			Consistency: strings.ToLower(os.Args[1]),
+			QuorumSize:  quorumSize,
+			DelayMS:     delayMS,
+		}
+		f, err := os.Create("configs/" + replicaId + ".json")
+		if err != nil {
+			log.Fatal(err)
+		}
+		encoder := json.NewEncoder(f)
+		encoder.SetIndent("", "  ")
+		err = encoder.Encode(cfg)
+		f.Close()
+	}
+}
+
+
+

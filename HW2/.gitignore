@@ -1,0 +1,23 @@
+# Compiled Go binaries
+auth-vm/auth-server
+file-vm/file-server
+web-vm/web-server
+
+# General binaries and archives
+*.exe
+*.dll
+*.so
+*.tar.gz
+*.zip
+
+# Log files
+*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# IDE and editor folders
+.vscode/
+.idea/
+*.swp

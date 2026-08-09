@@ -1,0 +1,1 @@
+Hello! IM text1 And This is a secret file served directly from VM3 using RPC!
